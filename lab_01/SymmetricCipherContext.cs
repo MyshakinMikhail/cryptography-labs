@@ -128,6 +128,7 @@ public sealed class SymmetricCipherContext
     private async Task TransformFileCoreAsync(string source, string destination, bool encrypt,
         long? originalLength, CancellationToken token)
     {
+        // Keep one processor for the entire file so CTR continues across chunks.
         var processor = NewProcessor();
         await using var input = new FileStream(source, FileMode.Open, FileAccess.Read,
             FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);

@@ -13,7 +13,7 @@ public enum EncryptionMode
     RandomDelta,
 }
 
-// One processor per operation: feedback and block indices never leak between calls.
+// One processor per operation; its feedback and block index persist across file chunks.
 internal sealed class CipherModeProcessor
 {
     private readonly ISymmetricCipher _cipher;
@@ -77,6 +77,8 @@ internal sealed class CipherModeProcessor
                         XorInto(target, block);
                         break;
                     case EncryptionMode.Ctr:
+                    // Counter создается один раз и не должен никогда сбрасываться
+                    // тест "0", тест "Пустой файл"
                         _cipher.EncryptBlock(Counter(_blockIndex + index), target);
                         XorInto(target, block);
                         break;

@@ -9,6 +9,8 @@ internal static class LabChecks
     {
         CheckDeal();
         Console.WriteLine("1.6: DEAL-128/192/256, расписание ключей, адаптер DES: OK");
+        await CheckCtrFilesAsync();
+        await CheckCtrChunkingAsync();
         await CheckModesAsync();
         await CheckValidationAsync();
         await CheckFilesAsync();
@@ -250,6 +252,72 @@ internal static class LabChecks
             Ensure(!Directory.EnumerateFiles(directory, "*.tmp").Any(), "Temporary file was not cleaned up.");
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static async Task CheckCtrFilesAsync()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "cryptolab-ctr-cases-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var inputPath = Path.Combine(directory, "input.bin");
+            var encryptedPath = Path.Combine(directory, "encrypted.bin");
+            var restoredPath = Path.Combine(directory, "restored.bin");
+            foreach (var deal in new[] { false, true })
+            foreach (var padding in Enum.GetValues<PaddingMode>())
+            {
+                var context = Context(deal, EncryptionMode.Ctr, padding, 4);
+                var size = context.BlockSizeBytes;
+                byte[][] cases = [[], [0], [(byte)'0'], new byte[size]];
+                foreach (var input in cases)
+                {
+                    await File.WriteAllBytesAsync(inputPath, input);
+                    await context.EncryptAsync(inputPath, encryptedPath);
+                    var encrypted = await File.ReadAllBytesAsync(encryptedPath);
+                    Ensure(encrypted.LongLength == context.GetCiphertextLength(input.Length), "Wrong CTR file length.");
+                    if (padding != PaddingMode.Iso10126)
+                    {
+                        var fromArray = await context.EncryptAsync(input);
+                        Ensure(encrypted.AsSpan().SequenceEqual(fromArray),
+                            "CTR file and array encryption differ for the same IV and input.");
+                    }
+                    await context.DecryptAsync(encryptedPath, restoredPath, input.Length);
+                    Equal(input, await File.ReadAllBytesAsync(restoredPath));
+                    Equal(input, await context.DecryptAsync(encrypted, input.Length));
+                }
+            }
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+        Console.WriteLine("1.2: CTR: пустой файл, нулевой байт, символ «0», нулевой блок; DES/DEAL x 4 набивки: OK");
+    }
+
+    private static async Task CheckCtrChunkingAsync()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "cryptolab-ctr-chunks-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            var inputPath = Path.Combine(directory, "input.bin");
+            var encryptedPath = Path.Combine(directory, "encrypted.bin");
+            var restoredPath = Path.Combine(directory, "restored.bin");
+            foreach (var deal in new[] { false, true })
+            {
+                var context = Context(deal, EncryptionMode.Ctr, PaddingMode.Pkcs7, 4);
+                // Cross two file-buffer boundaries, then process a partial final block.
+                var input = new byte[context.BlockSizeBytes * 4096 * 2 + 1];
+                new Random(2026).NextBytes(input);
+                await File.WriteAllBytesAsync(inputPath, input);
+                var expected = await context.EncryptAsync(input);
+                await context.EncryptAsync(inputPath, encryptedPath);
+                var actual = await File.ReadAllBytesAsync(encryptedPath);
+                Ensure(expected.AsSpan().SequenceEqual(actual),
+                    "CTR counter was reset between file chunks.");
+                await context.DecryptAsync(encryptedPath, restoredPath, input.Length);
+                Equal(input, await File.ReadAllBytesAsync(restoredPath));
+            }
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+        Console.WriteLine("1.2: CTR: счётчик сохраняется между порциями одного файла; DES/DEAL: OK");
     }
 
     private static SymmetricCipherContext Context(bool deal, EncryptionMode mode, PaddingMode padding, int parallelism)
