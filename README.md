@@ -2,8 +2,9 @@
 
 - [Работа №1 на C#](lab_01/README.md)
 - [Работа №2 на C#: теория чисел, RSA и атака Винера](lab_02/README.md)
+- [Курсовой проект №34 на C# и .NET 10 — хранилище с RC6 и Serpent](coursework_34/README.md)
 
-Для запуска проверок C# нужен .NET 8:
+Для запуска проверок лабораторных работ нужен .NET 8:
 
 ```bash
 dotnet run --project lab_01/Demo/CryptoLab.Demo.csproj
