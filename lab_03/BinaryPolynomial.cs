@@ -43,15 +43,30 @@ internal static class BinaryPolynomial
     {
         var degree = Degree(modulus);
         if (degree < 1) return false;
-        // A reducible polynomial has a factor of degree d <= degree/2.
-        // All irreducibles of degree d divide x^(2^d) + x.
-        BigInteger power = 2;
-        for (var d = 1; d <= degree / 2; d++)
+        // Rabin's test checks x^(2^degree) = x modulo f and a GCD for each
+        // distinct prime divisor p of degree, at exponent 2^(degree/p).
+        var gcdSteps = new HashSet<int>();
+        var remaining = degree;
+        for (var prime = 2; prime <= remaining / prime; prime++)
+        {
+            if (remaining % prime != 0) continue;
+            gcdSteps.Add(degree / prime);
+            do
+            {
+                remaining /= prime;
+            }
+            while (remaining % prime == 0);
+        }
+        if (remaining > 1) gcdSteps.Add(degree / remaining);
+
+        var x = Divide(2, modulus).Remainder;
+        var power = x;
+        for (var step = 1; ; step++)
         {
             power = Divide(Multiply(power, power), modulus).Remainder;
-            if (Gcd(modulus, power ^ 2) != 1) return false;
+            if (step == degree) return power == x;
+            if (gcdSteps.Contains(step) && !Gcd(modulus, power ^ x).IsOne) return false;
         }
-        return true;
     }
 
     internal static BigInteger Inverse(BigInteger value, BigInteger modulus)
