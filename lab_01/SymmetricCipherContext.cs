@@ -125,53 +125,68 @@ public sealed class SymmetricCipherContext
         return Task.Run(() => TransformFileCoreAsync(source, destination, encrypt, originalLength, token), token);
     }
 
+    // A single processor retains the chaining state across all chunks of one message.
+    public async IAsyncEnumerable<byte[]> EncryptChunksAsync(Stream input,
+        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken token = default)
+    {
+        var processor = NewProcessor();
+        var buffer = new byte[BlockSizeBytes * 4096];
+        while (true)
+        {
+            int count = await input.ReadAtLeastAsync(buffer, buffer.Length,
+                throwOnEndOfStream: false, cancellationToken: token).ConfigureAwait(false);
+            if (count < buffer.Length)
+            {
+                // A full last chunk also needs padding, even when the next read returns zero.
+                var padded = BlockPadding.Add(buffer.AsSpan(0, count), BlockSizeBytes, Padding);
+                yield return processor.Transform(padded, padded.Length, true, token);
+                yield break;
+            }
+            yield return processor.Transform(buffer, count, true, token);
+        }
+    }
+
+    // Consume only the ciphertext region. A container may have trailing metadata.
+    public async Task DecryptAsync(Stream input, Stream output, long ciphertextLength,
+        long? originalLength = null, CancellationToken token = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(ciphertextLength);
+        ValidateCiphertextLength(ciphertextLength, originalLength);
+        var processor = NewProcessor();
+        var buffer = new byte[BlockSizeBytes * 4096];
+        long written = 0;
+        while (ciphertextLength > 0)
+        {
+            int count = (int)Math.Min(ciphertextLength, buffer.Length);
+            await input.ReadExactlyAsync(buffer.AsMemory(0, count), token).ConfigureAwait(false);
+            var plain = processor.Transform(buffer, count, false, token);
+            ciphertextLength -= count;
+            if (ciphertextLength == 0)
+                count = BlockPadding.UnpaddedLength(plain, BlockSizeBytes, Padding, originalLength - written);
+            await output.WriteAsync(plain.AsMemory(0, count), token).ConfigureAwait(false);
+            written += count;
+        }
+    }
+
     private async Task TransformFileCoreAsync(string source, string destination, bool encrypt,
         long? originalLength, CancellationToken token)
     {
-        // Keep one processor for the entire file so CTR continues across chunks.
-        var processor = NewProcessor();
         await using var input = new FileStream(source, FileMode.Open, FileAccess.Read,
             FileShare.Read, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan);
-        if (!encrypt) ValidateCiphertextLength(input.Length, originalLength);
         var temporary = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
             await using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write,
                 FileShare.None, 65536, FileOptions.Asynchronous | FileOptions.SequentialScan))
             {
-                var buffer = new byte[BlockSizeBytes * 4096];
-                long written = 0;
-                while (true)
+                if (encrypt)
                 {
-                    var count = await input.ReadAtLeastAsync(buffer, buffer.Length,
-                        throwOnEndOfStream: false, cancellationToken: token).ConfigureAwait(false);
-                    byte[] transformed;
-                    var last = count < buffer.Length || input.Position == input.Length;
-                    if (encrypt)
-                    {
-                        if (count == buffer.Length)
-                        {
-                            transformed = processor.Transform(buffer, count, true, token);
-                            await output.WriteAsync(transformed, token).ConfigureAwait(false);
-                            // Even an aligned message gets a full nonzero padding block.
-                            continue;
-                        }
-                        var padded = BlockPadding.Add(buffer.AsSpan(0, count), BlockSizeBytes, Padding);
-                        transformed = processor.Transform(padded, padded.Length, true, token);
-                    }
-                    else
-                    {
-                        transformed = processor.Transform(buffer, count, false, token);
-                        if (last)
-                        {
-                            var length = BlockPadding.UnpaddedLength(transformed, BlockSizeBytes,
-                                Padding, originalLength is null ? null : originalLength - written);
-                            transformed = transformed.AsSpan(0, length).ToArray();
-                        }
-                    }
-                    await output.WriteAsync(transformed, token).ConfigureAwait(false);
-                    written += transformed.Length;
-                    if (last) break;
+                    await foreach (var chunk in EncryptChunksAsync(input, token).ConfigureAwait(false))
+                        await output.WriteAsync(chunk, token).ConfigureAwait(false);
+                }
+                else
+                {
+                    await DecryptAsync(input, output, input.Length, originalLength, token).ConfigureAwait(false);
                 }
                 await output.FlushAsync(token).ConfigureAwait(false);
             }

@@ -103,6 +103,7 @@ internal sealed class CipherModeProcessor
         }
         else
         {
+            var mixed = new byte[size];
             for (var offset = 0; offset < count; offset += size)
             {
                 token.ThrowIfCancellationRequested();
@@ -114,7 +115,7 @@ internal sealed class CipherModeProcessor
                     case EncryptionMode.Pcbc:
                         if (encrypt)
                         {
-                            var mixed = block.ToArray();
+                            block.CopyTo(mixed);
                             XorInto(mixed, _feedback);
                             _cipher.EncryptBlock(mixed, target);
                         }
@@ -123,7 +124,7 @@ internal sealed class CipherModeProcessor
                             _cipher.DecryptBlock(block, target);
                             XorInto(target, _feedback);
                         }
-                        _feedback = (encrypt ? target : block).ToArray();
+                        (encrypt ? target : block).CopyTo(_feedback);
                         if (_mode == EncryptionMode.Pcbc)
                             XorInto(_feedback, encrypt ? block : target);
                         break;

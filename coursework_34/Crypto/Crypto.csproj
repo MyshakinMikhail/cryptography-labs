@@ -1,1 +1,6 @@
-<Project Sdk="Microsoft.NET.Sdk" />
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../../lab_01/CryptoLab.csproj" />
+    <InternalsVisibleTo Include="Tests" />
+  </ItemGroup>
+</Project>

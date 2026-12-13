@@ -4,7 +4,7 @@
 
 ## Первый запуск
 
-Откройте терминал в каталоге с Vault.slnx. При первой сборке NuGet загружает зависимости SQLite.
+Для сборки из GitHub клонируйте репозиторий целиком и откройте терминал в каталоге coursework_34 с Vault.slnx. Общая библиотека находится в соседнем каталоге lab_01. В автономном комплекте её исходники уже лежат внутри project/lab_01. При первой сборке NuGet загружает зависимости SQLite.
 
 ```powershell
 dotnet dev-certs https
@@ -43,12 +43,14 @@ pwsh -File ./Test-System.ps1 -SamplePath ./original.pdf
 
 ## Где находится код
 
-- Crypto/BlockCiphers.cs — общий интерфейс, преобразование между байтами и словами, RC6.
+- lab_01/Feistel.cs — общий интерфейс ISymmetricCipher. Из этого файла RC6 и Serpent используют только интерфейс.
+- lab_01/SymmetricCipherContext.cs, CipherModeProcessor.cs и Padding.cs — потоковая обработка, CBC с параллельным дешифрованием и PKCS#7.
+- Crypto/BlockCiphers.cs — проверка размера блока, преобразование между байтами и словами, развёртка ключа и раунды RC6.
 - Crypto/Serpent.cs — расписание ключа, прямые и обратные преобразования Serpent.
-- Crypto/FileEnvelope.cs — CBC, PKCS#7, HKDF, HMAC и формат контейнера.
+- Crypto/FileEnvelope.cs — выбор шифра, разделение ключей через HKDF, HMAC и формат контейнера версии 1. Проверка HMAC завершается до расшифрования.
 - Server/Program.cs и Server/Store.cs — шесть маршрутов REST, проверка токена, SQLite и дисковые объекты.
 - Client/Program.cs — меню, передача данных, управление ключом и обработка ошибок.
-- Tests/Program.cs и Tests/ApiChecks.cs — контрольные примеры, испытания контейнера и API.
+- Tests/Program.cs и Tests/ApiChecks.cs — контрольные примеры, проверки размеров блоков, обратимости преобразований Serpent, чтения контейнеров прежней версии и сетевого API.
 
 ## Данные и ограничения
 

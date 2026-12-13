@@ -1,8 +1,9 @@
+using CryptoLab;
 using static System.Numerics.BitOperations;
 
 namespace Vault.Crypto;
 
-public sealed class Serpent : IBlockCipher
+public sealed class Serpent : ISymmetricCipher
 {
     // Each row is one S-box from appendix A.5, in input-nibble order.
     private static readonly byte[][] Boxes = [
@@ -22,20 +23,30 @@ public sealed class Serpent : IBlockCipher
         return inverse;
     }).ToArray();
 
-    private readonly uint[] keys = new uint[132];
+    private volatile uint[]? _keys;
 
-    public Serpent(ReadOnlySpan<byte> key)
+    public Serpent() { }
+    public Serpent(ReadOnlySpan<byte> key) => SetKey(key);
+    public int BlockSizeBytes => Words.BlockSize;
+    public void SetKey(ReadOnlySpan<byte> key) => _keys = ExpandKey(key);
+
+    private static uint[] ExpandKey(ReadOnlySpan<byte> key)
     {
         if (key.Length != 32) throw new ArgumentException("Требуется 32-байтовый ключ.");
+        var keys = new uint[132];
         Span<uint> w = stackalloc uint[140];
         Words.Read(key, w[..8]);
         for (int i = 0; i < 132; i++)
             w[i + 8] = RotateLeft(w[i] ^ w[i + 3] ^ w[i + 5] ^ w[i + 7] ^ 0x9E3779B9 ^ (uint)i, 11);
         w[8..].CopyTo(keys);
         for (int i = 0; i < 33; i++) Substitute(keys.AsSpan(i * 4, 4), Boxes[(3 - i) & 7]);
+        return keys;
     }
 
     // Bits at the same position of four words form a single four-bit S-box input.
+    internal static void ApplyBox(Span<uint> x, int box, bool inverse) =>
+        Substitute(x, inverse ? Inverse[box] : Boxes[box]);
+
     private static void Substitute(Span<uint> x, byte[] box)
     {
         uint a = 0, b = 0, c = 0, d = 0;
@@ -52,7 +63,7 @@ public sealed class Serpent : IBlockCipher
         x[0] = a; x[1] = b; x[2] = c; x[3] = d;
     }
 
-    private static void Linear(Span<uint> x)
+    internal static void Linear(Span<uint> x)
     {
         x[0] = RotateLeft(x[0], 13);
         x[2] = RotateLeft(x[2], 3);
@@ -62,7 +73,7 @@ public sealed class Serpent : IBlockCipher
         x[2] = RotateLeft(x[2] ^ x[3] ^ (x[1] << 7), 22);
     }
 
-    private static void UndoLinear(Span<uint> x)
+    internal static void UndoLinear(Span<uint> x)
     {
         x[2] = RotateRight(x[2], 22) ^ x[3] ^ (x[1] << 7);
         x[0] = RotateRight(x[0], 5) ^ x[1] ^ x[3];
@@ -72,35 +83,39 @@ public sealed class Serpent : IBlockCipher
         x[0] = RotateRight(x[0], 13);
     }
 
-    private void AddKey(Span<uint> x, int round)
+    private static void AddKey(Span<uint> x, uint[] keys, int round)
     {
         for (int j = 0; j < 4; j++) x[j] ^= keys[4 * round + j];
     }
 
     public void EncryptBlock(ReadOnlySpan<byte> input, Span<byte> output)
     {
+        Words.ValidateBlock(input, output);
+        var keys = _keys ?? throw new InvalidOperationException("Сначала установите ключ.");
         Span<uint> x = stackalloc uint[4];
         Words.Read(input, x);
         for (int r = 0; r < 32; r++)
         {
-            AddKey(x, r);
-            Substitute(x, Boxes[r & 7]);
+            AddKey(x, keys, r);
+            ApplyBox(x, r & 7, inverse: false);
             if (r < 31) Linear(x);
         }
-        AddKey(x, 32);
+        AddKey(x, keys, 32);
         Words.Write(x, output);
     }
 
     public void DecryptBlock(ReadOnlySpan<byte> input, Span<byte> output)
     {
+        Words.ValidateBlock(input, output);
+        var keys = _keys ?? throw new InvalidOperationException("Сначала установите ключ.");
         Span<uint> x = stackalloc uint[4];
         Words.Read(input, x);
-        AddKey(x, 32);
+        AddKey(x, keys, 32);
         for (int r = 31; r >= 0; r--)
         {
             if (r < 31) UndoLinear(x);
-            Substitute(x, Inverse[r & 7]);
-            AddKey(x, r);
+            ApplyBox(x, r & 7, inverse: true);
+            AddKey(x, keys, r);
         }
         Words.Write(x, output);
     }

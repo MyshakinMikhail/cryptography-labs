@@ -1,3 +1,4 @@
+using CryptoLab;
 using System.Security.Cryptography;
 using Vault.Crypto;
 
@@ -13,7 +14,7 @@ static void Require(bool condition, string name)
     Console.WriteLine("PASS " + name);
 }
 
-static void KnownAnswer(IBlockCipher cipher, string plain, string encrypted, string name)
+static void KnownAnswer(ISymmetricCipher cipher, string plain, string encrypted, string name)
 {
     var input = Convert.FromHexString(plain);
     var expected = Convert.FromHexString(encrypted);
@@ -32,10 +33,89 @@ KnownAnswer(new Serpent(Convert.FromHexString("80" + new string('0', 62))), zero
 KnownAnswer(new Serpent(Convert.FromHexString("40" + new string('0', 62))), zero,
     "EAE1D405570174DF7DF2F9966D509159", "Serpent NESSIE #1");
 
+static bool RejectsArgument(Action operation)
+{
+    try { operation(); }
+    catch (ArgumentException) { return true; }
+    return false;
+}
+
+foreach (var cipher in new ISymmetricCipher[] { new RC6(new byte[32]), new Serpent(new byte[32]) })
+{
+    foreach (int length in new[] { 17, 32, 15, 0 })
+    {
+        var input = new byte[length];
+        var output = new byte[16];
+        Require(RejectsArgument(() => cipher.EncryptBlock(input, output)) &&
+                RejectsArgument(() => cipher.DecryptBlock(input, output)),
+            $"{cipher.GetType().Name} rejects {length}-byte block");
+    }
+    Require(RejectsArgument(() => cipher.EncryptBlock(new byte[16], new byte[15])) &&
+            RejectsArgument(() => cipher.DecryptBlock(new byte[16], new byte[15])),
+        $"{cipher.GetType().Name} rejects short output");
+}
+
+foreach (ISymmetricCipher cipher in new ISymmetricCipher[] { new RC6(), new Serpent() })
+{
+    var block = new byte[16];
+    bool uninitialized = false;
+    try { cipher.EncryptBlock(block, block); }
+    catch (InvalidOperationException) { uninitialized = true; }
+    Require(uninitialized && RejectsArgument(() => cipher.SetKey(new byte[31])),
+        $"{cipher.GetType().Name} requires a 32-byte key");
+    cipher.SetKey(new byte[32]);
+    cipher.EncryptBlock(block, block);
+    var first = block.ToArray();
+    cipher.SetKey(Enumerable.Repeat((byte)1, 32).ToArray());
+    cipher.EncryptBlock(new byte[16], block);
+    Require(!block.SequenceEqual(first), $"{cipher.GetType().Name} rekey");
+    cipher.SetKey(new byte[32]);
+    cipher.DecryptBlock(first, first);
+    Require(first.SequenceEqual(new byte[16]), $"{cipher.GetType().Name} in-place decryption");
+}
+
+for (int box = 0; box < 8; box++)
+{
+    // Bit positions 0..15 and 16..31 each enumerate all four-bit inputs.
+    uint[] state = [0xAAAAAAAA, 0xCCCCCCCC, 0xF0F0F0F0, 0xFF00FF00];
+    var original = state.ToArray();
+    Serpent.ApplyBox(state, box, inverse: false);
+    Serpent.ApplyBox(state, box, inverse: true);
+    Require(state.SequenceEqual(original), $"Serpent S{box} inverse on all 16 inputs");
+}
+static bool LinearIsInvertible()
+{
+    for (int bit = 0; bit < 128; bit++)
+    {
+        uint[] basis = new uint[4];
+        basis[bit / 32] = 1u << (bit % 32);
+        var state = basis.ToArray();
+        Serpent.Linear(state);
+        Serpent.UndoLinear(state);
+        if (!state.SequenceEqual(basis)) return false;
+    }
+    return true;
+}
+Require(LinearIsInvertible(), "Serpent inverse linear transform on 128 basis vectors");
+
+// Version 1 fixtures produced by the original implementation with key 00..1F and plaintext 00..10.
+foreach (var (name, fixture) in new[]
+{
+    ("RC6", "TUFJNAEBE6kIJt/9TIS/fv5o1XdDOWp34dhR2hMPx4mxwXOLxaTi/++Gtzh07PNvnlSkpXasrIRU9egMM53kJCiCDEwsKDk8gv3QwwTAqyPsjOuEBiwh9Qg0IN8T2nHyaIu28Isj"),
+    ("Serpent", "TUFJNAECfWhqpnlhCsmP+ODDwYNHWWd8fhMvRG37vJxzmKd69TM8djmaAmdMnK4PLny5p2yk7oafS5abRKfdbDr+HEHhXnptkuipti3/WA2P02IeOFSb0Tn1F5eNMRtmvPewq9Jl")
+})
+{
+    using var previous = new MemoryStream(Convert.FromBase64String(fixture));
+    using var restored = new MemoryStream();
+    byte[] key = Enumerable.Range(0, 32).Select(i => (byte)i).ToArray();
+    await FileEnvelope.DecryptAsync(previous, restored, key);
+    Require(restored.ToArray().SequenceEqual(key.Take(17)), name + " version 1 compatibility");
+}
+
 foreach (var algorithm in Enum.GetValues<Algorithm>())
 {
     byte[] key = RandomNumberGenerator.GetBytes(32);
-    foreach (int size in new[] { 0, 1, 15, 16, 17, 65535, 65536, 65537 })
+    foreach (int size in new[] { 0, 1, 15, 16, 17, 65520, 65535, 65536, 65537, 131073 })
     {
         var source = RandomNumberGenerator.GetBytes(size);
         using var container = new MemoryStream();
