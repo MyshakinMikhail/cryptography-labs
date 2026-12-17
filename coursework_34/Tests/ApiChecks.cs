@@ -40,7 +40,7 @@ internal static class ApiChecks
         var second = new AuthenticationHeaderValue("Bearer", await Login(bob));
         api.DefaultRequestHeaders.Authorization = first;
         using var envelope = new MemoryStream();
-        await FileEnvelope.EncryptAsync(new MemoryStream("Example"u8.ToArray()), envelope, Algorithm.RC6, new byte[32]);
+        await FileEnvelope.EncryptAsync(new MemoryStream("Example"u8.ToArray()), envelope, Algorithm.RC6, FileCipherMode.Cbc, new byte[32]);
         byte[] bytes = envelope.ToArray();
         Task<HttpResponseMessage> Upload() => api.PostAsync("/files?path=%2Ftest.bin", new ByteArrayContent(bytes));
         using var created = await Upload();
@@ -49,6 +49,14 @@ internal static class ApiChecks
         if (file.Size != bytes.Length || file.Path != "/test.bin") throw new Exception("Wrong upload metadata");
         Console.WriteLine("PASS upload metadata");
         await Expect(Upload(), HttpStatusCode.Conflict, "duplicate path");
+        await Expect(api.PostAsync("/files?path=%2Flegacy.bin",
+            new ByteArrayContent(Convert.FromBase64String(LegacyRc6))), HttpStatusCode.Created, "legacy container accepted");
+        bytes[4] = 3;
+        await Expect(Upload(), HttpStatusCode.BadRequest, "unknown container version");
+        bytes[4] = 2;
+        await Expect(api.PostAsync("/files?path=%2Fshort.bin",
+            new ByteArrayContent(bytes[..^1])), HttpStatusCode.BadRequest, "truncated container upload");
+
         api.DefaultRequestHeaders.Authorization = second;
         if ((await api.GetFromJsonAsync<FileReply[]>("/files"))!.Length != 0) throw new Exception("Unexpected list");
         Console.WriteLine("PASS isolated listing");
@@ -60,6 +68,8 @@ internal static class ApiChecks
         await Expect(api.DeleteAsync("/files/" + file.Id), HttpStatusCode.NoContent, "owner delete");
         await Expect(api.GetAsync("/files/" + file.Id), HttpStatusCode.NotFound, "deleted file");
     }
+
+    internal const string LegacyRc6 = "TUFJNAEBE6kIJt/9TIS/fv5o1XdDOWp34dhR2hMPx4mxwXOLxaTi/++Gtzh07PNvnlSkpXasrIRU9egMM53kJCiCDEwsKDk8gv3QwwTAqyPsjOuEBiwh9Qg0IN8T2nHyaIu28Isj";
 
     private record LoginReply(string Token);
     private record FileReply(string Id, string Path, long Size);

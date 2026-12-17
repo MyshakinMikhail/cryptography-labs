@@ -101,7 +101,7 @@ Require(LinearIsInvertible(), "Serpent inverse linear transform on 128 basis vec
 // Version 1 fixtures produced by the original implementation with key 00..1F and plaintext 00..10.
 foreach (var (name, fixture) in new[]
 {
-    ("RC6", "TUFJNAEBE6kIJt/9TIS/fv5o1XdDOWp34dhR2hMPx4mxwXOLxaTi/++Gtzh07PNvnlSkpXasrIRU9egMM53kJCiCDEwsKDk8gv3QwwTAqyPsjOuEBiwh9Qg0IN8T2nHyaIu28Isj"),
+    ("RC6", ApiChecks.LegacyRc6),
     ("Serpent", "TUFJNAECfWhqpnlhCsmP+ODDwYNHWWd8fhMvRG37vJxzmKd69TM8djmaAmdMnK4PLny5p2yk7oafS5abRKfdbDr+HEHhXnptkuipti3/WA2P02IeOFSb0Tn1F5eNMRtmvPewq9Jl")
 })
 {
@@ -113,24 +113,25 @@ foreach (var (name, fixture) in new[]
 }
 
 foreach (var algorithm in Enum.GetValues<Algorithm>())
+foreach (var mode in Enum.GetValues<FileCipherMode>())
 {
     byte[] key = RandomNumberGenerator.GetBytes(32);
     foreach (int size in new[] { 0, 1, 15, 16, 17, 65520, 65535, 65536, 65537, 131073 })
     {
         var source = RandomNumberGenerator.GetBytes(size);
         using var container = new MemoryStream();
-        await FileEnvelope.EncryptAsync(new MemoryStream(source), container, algorithm, key);
+        await FileEnvelope.EncryptAsync(new MemoryStream(source), container, algorithm, mode, key);
         using var result = new MemoryStream();
         await FileEnvelope.DecryptAsync(container, result, key);
-        Require(source.SequenceEqual(result.ToArray()) && container.Length == 70L + 16 * (size / 16 + 1),
-            $"{algorithm} round trip {size} bytes");
+        Require(source.SequenceEqual(result.ToArray()) && container.Length == 71L + 16 * (size / 16 + 1),
+            $"{algorithm} {mode} round trip {size} bytes");
     }
     using var valid = new MemoryStream();
-    await FileEnvelope.EncryptAsync(new MemoryStream(new byte[100]), valid, algorithm, key);
+    await FileEnvelope.EncryptAsync(new MemoryStream(new byte[100]), valid, algorithm, mode, key);
     using var other = new MemoryStream();
-    await FileEnvelope.EncryptAsync(new MemoryStream(new byte[100]), other, algorithm, key);
+    await FileEnvelope.EncryptAsync(new MemoryStream(new byte[100]), other, algorithm, mode, key);
     Require(!valid.ToArray().SequenceEqual(other.ToArray()), algorithm + " randomized envelope");
-    foreach (var part in new[] { "key", "header", "ciphertext", "tag", "truncated" })
+    foreach (var part in new[] { "key", "header", "mode", "ciphertext", "tag", "truncated" })
     {
         var bytes = valid.ToArray();
         var readKey = key;
@@ -138,6 +139,7 @@ foreach (var algorithm in Enum.GetValues<Algorithm>())
         {
             case "key": readKey = RandomNumberGenerator.GetBytes(32); break;
             case "header": bytes[22] ^= 1; break;
+            case "mode": bytes[38] = (byte)(mode == FileCipherMode.Cbc ? FileCipherMode.Ctr : FileCipherMode.Cbc); break;
             case "ciphertext": bytes[40] ^= 1; break;
             case "tag": bytes[^1] ^= 1; break;
             case "truncated": Array.Resize(ref bytes, bytes.Length - 1); break;
@@ -146,6 +148,6 @@ foreach (var algorithm in Enum.GetValues<Algorithm>())
         bool rejected = false;
         try { await FileEnvelope.DecryptAsync(new MemoryStream(bytes), recovered, readKey); }
         catch (Exception e) when (e is CryptographicException or InvalidDataException) { rejected = true; }
-        Require(rejected && recovered.Length == 0, $"{algorithm} rejected {part} before plaintext");
+        Require(rejected && recovered.Length == 0, $"{algorithm} {mode} rejected {part} before plaintext");
     }
 }

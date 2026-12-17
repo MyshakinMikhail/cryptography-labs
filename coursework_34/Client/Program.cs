@@ -115,6 +115,11 @@ async Task Upload()
         "1" => Algorithm.RC6, "2" => Algorithm.Serpent,
         _ => throw new InvalidDataException("Нужен алгоритм 1 или 2.")
     };
+    FileCipherMode mode = Ask("Режим (1 CBC, 2 CTR)") switch
+    {
+        "1" => FileCipherMode.Cbc, "2" => FileCipherMode.Ctr,
+        _ => throw new InvalidDataException("Нужен режим 1 или 2.")
+    };
     using var input = File.OpenRead(source);
     Console.WriteLine("Выберите существующий ключ или укажите путь для создания нового.");
     string keyPath = LocalPath("Файл ключа");
@@ -129,14 +134,14 @@ async Task Upload()
     }
     byte[] key = await ReadKey(keyPath);
     using var container = TempStream();
-    try { await FileEnvelope.EncryptAsync(input, container, algorithm, key); }
+    try { await FileEnvelope.EncryptAsync(input, container, algorithm, mode, key); }
     finally { CryptographicOperations.ZeroMemory(key); }
     container.Position = 0;
     using var content = new StreamContent(container);
     content.Headers.ContentType = new MediaTypeHeaderValue("application/octet-stream");
     using var response = await api.PostAsync("/files?path=" + Uri.EscapeDataString(remote), content);
     await Check(response);
-    Console.WriteLine("Файл загружен. Алгоритм " + algorithm + ".");
+    Console.WriteLine("Файл загружен. Алгоритм " + algorithm + ", режим " + mode.ToString().ToUpperInvariant() + ".");
 }
 
 async Task Download()

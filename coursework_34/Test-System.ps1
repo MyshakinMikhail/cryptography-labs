@@ -58,21 +58,35 @@ try {
     & dotnet $testDll --api "https://localhost:$env:VAULT_PORT" (Join-Path $env:VAULT_HOME 'localhost.cer')
     if ($LASTEXITCODE) { throw 'Ошибка испытаний API.' }
 
-    $log = Run-Client @('1','student',$pass,'2','student',$pass,
-        '2',$SamplePath,'/docs/rc6.pdf','1',$keyFile,'да',
-        '2',$SamplePath,'/docs/serpent.pdf','2',$keyFile,'1','0') 'upload.txt'
-    Assert-Check ($log.Contains('Файл загружен. Алгоритм RC6.') -and $log.Contains('Файл загружен. Алгоритм Serpent.')) 'CLI both uploads'
+    $cases = @(
+        @{ Name = 'rc6-cbc'; Cipher = '1'; Mode = '1' },
+        @{ Name = 'rc6-ctr'; Cipher = '1'; Mode = '2' },
+        @{ Name = 'serpent-cbc'; Cipher = '2'; Mode = '1' },
+        @{ Name = 'serpent-ctr'; Cipher = '2'; Mode = '2' }
+    )
+    $upload = @('1','student',$pass,'2','student',$pass)
+    foreach ($case in $cases) {
+        $upload += @('2',$SamplePath,('/docs/' + $case.Name + '.pdf'),$case.Cipher,$case.Mode,$keyFile)
+        if ($case -eq $cases[0]) { $upload += 'да' }
+    }
+    $log = Run-Client ($upload + @('1','0')) 'upload.txt'
+    Assert-Check ([regex]::Matches($log, 'Файл загружен\.').Count -eq $cases.Count) 'CLI all four uploads'
     $proc.Kill(); $proc.WaitForExit(); $proc = $null
     $proc = Start-Vault
-    $rc = Join-Path $runDir 'restored-rc6'
-    $sp = Join-Path $runDir 'restored-serpent'
     $bad = Join-Path $runDir 'bad-output'
-    $log = Run-Client @('2','student',$pass,'3','1',$wrongKey,$bad,
-        '3','1',$keyFile,$rc,'3','2',$keyFile,$sp,'4','1','да','4','1','да','1','0') 'download.txt'
+    $download = @('2','student',$pass,'3','1',$wrongKey,$bad)
+    for ($i = 0; $i -lt $cases.Count; $i++) {
+        $target = Join-Path $runDir ('restored-' + $cases[$i].Name)
+        $download += @('3',[string]($i + 1),$keyFile,$target)
+    }
+    foreach ($case in $cases) { $download += @('4','1','да') }
+    $log = Run-Client ($download + @('1','0')) 'download.txt'
     Assert-Check ($log.Contains('Неверный ключ') -and !(Test-Path -LiteralPath $bad)) 'CLI wrong key leaves no file'
     $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $SamplePath).Hash
-    Assert-Check ((Get-FileHash -Algorithm SHA256 -LiteralPath $rc).Hash -eq $digest) 'CLI RC6 restored after restart'
-    Assert-Check ((Get-FileHash -Algorithm SHA256 -LiteralPath $sp).Hash -eq $digest) 'CLI Serpent restored after restart'
+    foreach ($case in $cases) {
+        $target = Join-Path $runDir ('restored-' + $case.Name)
+        Assert-Check ((Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash -eq $digest) "CLI $($case.Name) restored after restart"
+    }
     Assert-Check ($log.Contains('Хранилище пусто.')) 'CLI delete and empty list'
     $proc.Kill(); $proc.WaitForExit(); $proc = $null
     $log = Run-Client @('2','student',$pass,'0') 'offline.txt'

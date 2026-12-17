@@ -1,3 +1,4 @@
+using Vault.Crypto;
 using System.Net;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
@@ -95,12 +96,16 @@ files.MapPost("", async (HttpContext http, string path, CancellationToken ct) =>
     try
     {
         long size;
-        await using (var output = new FileStream(blob, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
+        await using (var output = new FileStream(blob, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, true))
         {
             await http.Request.Body.CopyToAsync(output, ct);
             size = output.Length;
+            var prefix = new byte[FileEnvelope.PrefixSize];
+            output.Position = 0;
+            int read = await output.ReadAtLeastAsync(prefix, prefix.Length, false, ct);
+            if (!FileEnvelope.HasValidLength(prefix.AsSpan(0, read), size))
+                return Results.BadRequest("Неверный формат или длина контейнера.");
         }
-        if (size < 86 || (size - 70) % 16 != 0) return Results.BadRequest("Неверная длина контейнера.");
         using var db = store.Connect();
         using var insert = Command(db, """
             INSERT INTO files VALUES($id,$o,$p,$s) ON CONFLICT(owner,path) DO NOTHING
